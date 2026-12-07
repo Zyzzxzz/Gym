@@ -3356,7 +3356,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   'use strict';
 
   const D = window.DATA;
-  const VERSION = '1.1';
+  const VERSION = '1.2';
   const KEY = 'gymlog.v1';
   const HOME_FLAG = 'gymlog.homescreen';
   /* A training day runs 3 am to 3 am, so a session that crosses midnight stays in one day. */
@@ -3703,7 +3703,9 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   }
   const slotList = (id) => (mineW(id) ? mineW(id).slots : itemsFor(id));
   const SMALL = ['side_delts', 'rear_delts', 'biceps', 'triceps', 'forearms', 'calves', 'abs'];
-  /* Sets, reps and rest for an exercise you add to a workout: taken from a ready-made workout that uses it, if any. */
+  /* The usual sets, reps and rest for an exercise: a ready-made workout's numbers when one uses it.
+     Otherwise: lifts with helper muscles are big lifts (8–12 reps, 2 min); single-muscle moves get 10–15 reps,
+     with 1 min for small muscles and 1½ min for big ones. */
   function slotDefaults(ex) {
     const info = exInfo(ex);
     if (info.timed) return { sets: 3, reps: '30–40', rest: 60 };
@@ -3711,8 +3713,9 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
       const x = w.slots.find((y) => y.ex === ex);
       if (x) return { sets: 3, reps: x.reps, rest: typeof x.rest === 'number' ? x.rest : Math.max.apply(null, Object.keys(x.rest).map((k) => x.rest[k])) };
     }
+    if (info.s && info.s.length) return { sets: 3, reps: '8–12', rest: 120 };
     const small = info.p.length && info.p.every((g) => SMALL.indexOf(g) >= 0);
-    return small ? { sets: 3, reps: '10–15', rest: 60 } : { sets: 3, reps: '8–12', rest: 90 };
+    return small ? { sets: 3, reps: '10–15', rest: 60 } : { sets: 3, reps: '10–15', rest: 90 };
   }
   /* The first change to a ready-made workout saves a copy of it, at the length you picked, as your own version. */
   function ensureMine(id) {
@@ -4130,9 +4133,10 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
     if (ctx.mode === 'replace' && w.slots[ctx.i]) {
       const x = w.slots[ctx.i];
       if (x.ex === ex) return;
-      if (!!exInfo(ex).timed !== !!exInfo(x.ex).timed) x.reps = d.reps;
       x.ex = ex;
-      toast(`Changed to ${exName(ex)}`);
+      x.reps = d.reps;
+      x.rest = d.rest;
+      toast(`Changed to ${exName(ex)}: ${d.reps} ${repsWord(exInfo(ex))}, ${restText(d.rest)} rest`);
     } else {
       w.slots.push({ ex, sets: d.sets, reps: d.reps, rest: d.rest });
       toast(`Added ${exName(ex)}`);
@@ -4766,12 +4770,18 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
         const it = S.plan.items[sh.idx];
         const was = it.ex;
         if (own) {
+          const d = slotDefaults(choice);
           const slot = own.slots.find((x) => x.ex === was);
-          if (slot && !own.slots.some((x) => x !== slot && x.ex === choice)) { slot.ex = choice; own.m = Date.now(); }
+          if (slot && !own.slots.some((x) => x !== slot && x.ex === choice)) { slot.ex = choice; slot.reps = d.reps; slot.rest = d.rest; own.m = Date.now(); }
+          it.ex = choice;
+          it.orig = sh.orig;
+          it.reps = d.reps;
+          it.rest = d.rest;
+        } else {
+          it.ex = choice;
+          it.orig = sh.orig;
+          it.reps = exInfo(choice).timed ? '30–40' : (exInfo(was).timed ? '10–15' : it.reps);
         }
-        it.ex = choice;
-        it.orig = sh.orig;
-        it.reps = exInfo(choice).timed ? '30–40' : (exInfo(was).timed ? '10–15' : it.reps);
         const below = NAV.stack[NAV.stack.length - 2];
         if (below && below.name === 'log' && below.ex === was) { below.ex = choice; UI.log = null; }
       }
