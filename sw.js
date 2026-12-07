@@ -1,6 +1,6 @@
 /* Gym Log offline support. Keeps a copy of the app on the device so it opens with no signal.
    It never touches your logs: those live in the app's own storage, not in this cache. */
-const CACHE = 'gymlog-e2f11212d0';
+const CACHE = 'gymlog-fa544136bf';
 const EXTRAS = ['index.html', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 const HOME = new URL('./', self.location).pathname;
 

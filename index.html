@@ -270,6 +270,24 @@ ol.steps li::before{content:counter(s);position:absolute;left:0;top:-2px;width:3
 #toast.show{transform:translate(-50%,0);pointer-events:auto}
 #toast button{flex:none;min-height:40px;border:1px solid currentColor;background:none;color:inherit;border-radius:8px;padding:8px 14px;font-weight:700}
 
+/* ---- editing workouts (1.1) ---- */
+.list+.btn,.list+.stack{margin-top:12px}
+.pill.soft{background:var(--surface);color:var(--muted);border:1px solid var(--line)}
+.mine-note{font-size:15px;color:var(--muted);margin:-2px 0 14px}
+.erow{display:flex;align-items:center;gap:6px;padding:2px 10px 2px 0}
+.emain{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;padding:10px 4px 10px 14px;border:0;background:none;text-align:left}
+.emain .row-title{font-size:20px}
+.elink{font-size:13.5px;font-weight:600;color:var(--ink);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--muted)}
+.eset{flex:none;display:flex;align-items:center;gap:4px}
+.ekey{width:44px;height:44px;padding:0;border-radius:10px;border:1px solid var(--line);background:var(--key);font:700 26px/1 var(--display)}
+.ekey:active:not(:disabled){transform:translateY(1px)}
+.eval{min-width:40px;display:flex;flex-direction:column;align-items:center;line-height:1}
+.eval b{font:700 26px/1 var(--display)}
+.eval small{font-size:11.5px;font-weight:600;color:var(--muted);margin-top:2px}
+.btnrow.tight{margin:0 0 12px}
+.own{margin-top:26px}
+.btn.danger-fill{background:var(--danger);border-color:var(--danger);color:var(--surface)}
+
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 </style>
@@ -3338,7 +3356,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   'use strict';
 
   const D = window.DATA;
-  const VERSION = '1.0';
+  const VERSION = '1.1';
   const KEY = 'gymlog.v1';
   const HOME_FLAG = 'gymlog.homescreen';
   /* A training day runs 3 am to 3 am, so a session that crosses midnight stays in one day. */
@@ -3400,14 +3418,44 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   let S = null;
   let IDX = null;
   const HEALTH = { ls: false, idb: false, persisted: null, problem: false, corrupt: false, offline: false };
-  const UI = { q: '', log: null, cue: false, edit: null, custom: null, open: null, hist: 'ex', daysShown: 30, pt: null, fromGate: false, backupText: '', restored: null, rename: '' };
+  const UI = { q: '', log: null, cue: false, edit: null, custom: null, open: null, hist: 'ex', daysShown: 30, pt: null, fromGate: false, backupText: '', restored: null, rename: { name: '', group: '' }, wnew: '' };
 
   function fresh() {
-    return { v: 1, rev: 0, entries: [], custom: [], plan: null, swapPrefs: {}, rest: null, prefs: { time: 45 }, meta: { created: Date.now(), lastBackupAt: 0, snoozeUntil: 0 } };
+    return { v: 1, rev: 0, entries: [], custom: [], workouts: {}, wGone: {}, plan: null, swapPrefs: {}, rest: null, prefs: { time: 45 }, meta: { created: Date.now(), lastBackupAt: 0, snoozeUntil: 0 } };
   }
   const validEntry = (e) => !!e && typeof e.id === 'string' && typeof e.ex === 'string' && isFinite(e.w) && isFinite(e.r) && isFinite(e.t) && +e.t > 0;
   const cleanEntry = (e) => ({ id: e.id, ex: e.ex, w: Math.max(0, +e.w), r: Math.max(0, +e.r), t: +e.t, d: /^\d{4}-\d\d-\d\d$/.test(e.d) ? e.d : ymd(+e.t), m: +e.m || +e.t });
-  const cleanCustom = (c) => ({ id: String(c.id), name: String(c.name).slice(0, 60), group: D.GROUPS.some((g) => g.id === c.group) ? c.group : '' });
+  const cleanCustom = (c) => {
+    const o = { id: String(c.id), name: String(c.name).slice(0, 60), group: D.GROUPS.some((g) => g.id === c.group) ? c.group : '' };
+    if (c.hidden) o.hidden = 1;
+    if (+c.m > 0) o.m = +c.m;
+    return o;
+  };
+
+  /* Workouts you edited or made yourself. An edited ready-made workout keeps that workout's id;
+     a brand-new one gets an id starting with w_. Each holds one fixed list of exercises. */
+  const REPS_CHOICES = ['5–8', '6–10', '8–12', '10–15', '12–15', '12–20', '15–20'];
+  const TIMED_CHOICES = ['20–30', '30–40', '45–60'];
+  const REST_CHOICES = [45, 60, 90, 120, 150, 180];
+  const MAX_SETS = 10;
+  function cleanSlot(x) {
+    if (!x || typeof x.ex !== 'string' || !x.ex) return null;
+    const sets = Math.max(1, Math.min(MAX_SETS, Math.round(+x.sets) || 3));
+    const reps = typeof x.reps === 'string' && x.reps.trim() && x.reps.length <= 12 ? x.reps.trim() : '8–12';
+    const rest = Math.max(15, Math.min(600, Math.round(+x.rest) || 90));
+    return { ex: x.ex.slice(0, 80), sets, reps, rest };
+  }
+  function cleanWorkout(w, id) {
+    if (!w || typeof w !== 'object' || !Array.isArray(w.slots) || typeof id !== 'string') return null;
+    const base = D.WORKOUTS.find((x) => x.id === id);
+    if (!base && !/^w_[\w-]{1,40}$/.test(id)) return null;
+    const seen = {};
+    const slots = w.slots.map(cleanSlot).filter((x) => x && !seen[x.ex] && (seen[x.ex] = 1)).slice(0, 40);
+    const m = +w.m > 0 ? +w.m : Date.now();
+    const o = { id, base: base ? id : null, name: String(w.name == null ? '' : w.name).slice(0, 40), slots, m, c: +w.c > 0 ? +w.c : m };
+    if (base && [30, 45, 60, 90].indexOf(+w.from) >= 0) o.from = +w.from;
+    return o;
+  }
 
   function parse(raw) {
     if (!raw) return null;
@@ -3419,6 +3467,8 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
     const seen = {};
     o.entries.forEach((e) => { if (validEntry(e) && !seen[e.id]) { seen[e.id] = 1; s.entries.push(cleanEntry(e)); } });
     if (Array.isArray(o.custom)) s.custom = o.custom.filter((c) => c && c.id && c.name).map(cleanCustom);
+    if (o.workouts && typeof o.workouts === 'object') Object.keys(o.workouts).forEach((id) => { const w = cleanWorkout(o.workouts[id], id); if (w) s.workouts[id] = w; });
+    if (o.wGone && typeof o.wGone === 'object') Object.keys(o.wGone).forEach((id) => { if (+o.wGone[id] > 0) s.wGone[id] = +o.wGone[id]; });
     if (o.plan && typeof o.plan.d === 'string' && Array.isArray(o.plan.items)) s.plan = o.plan;
     if (o.swapPrefs && typeof o.swapPrefs === 'object') s.swapPrefs = o.swapPrefs;
     if (o.rest && o.rest.until) s.rest = o.rest;
@@ -3493,7 +3543,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
     HEALTH.idb = true;
     if (other) {
       const r = mergeBackup(other);
-      if (r.added || r.updated) { save(); render(); return; }
+      if (r.added || r.updated || r.workouts) { save(); render(); return; }
     }
     writeOut();
   }
@@ -3587,13 +3637,17 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   function exInfo(id) {
     if (D.EX[id]) return D.EX[id];
     const c = S.custom.find((x) => x.id === id);
-    if (c) return { n: c.name, eq: 'own', p: c.group ? [c.group] : [], s: [], cue: '', sw: [], bw: 1, custom: 1 };
+    if (c) return { n: c.name, eq: 'own', p: c.group ? [c.group] : [], s: [], cue: '', sw: [], bw: 1, custom: 1, hidden: c.hidden ? 1 : 0 };
     return { n: 'Removed exercise', eq: 'own', p: [], s: [], cue: '', sw: [], bw: 1, missing: 1 };
   }
   const exName = (id) => exInfo(id).n;
   const eqName = (eq) => D.EQUIP[eq] || 'My own';
   const groupName = (id) => { const g = D.GROUPS.find((x) => x.id === id); return g ? g.name : ''; };
-  const workout = (id) => D.WORKOUTS.find((w) => w.id === id);
+  const ready = (id) => D.WORKOUTS.find((w) => w.id === id) || null;
+  const mineW = (id) => (S.workouts && Object.prototype.hasOwnProperty.call(S.workouts, id) ? S.workouts[id] : null);
+  const wName = (id) => { const m = mineW(id), r = ready(id); return (m && m.name.trim()) || (r ? r.name : 'My workout'); };
+  const visibleEx = (ex) => { const x = exInfo(ex); return !x.missing && !x.hidden; };
+  const ownVisible = () => S.custom.filter((c) => !c.hidden);
   const planItem = (ex) => (S.plan ? S.plan.items.find((it) => it.ex === ex) : null);
   const topSet = (sets) => sets.reduce((a, e) => (e.w > a.w || (e.w === a.w && e.r > a.r) ? e : a), sets[0]);
   const repsWord = (info) => (info.timed ? 'seconds' : 'reps');
@@ -3640,6 +3694,44 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
       return { ex, orig: it.ex, sets: it.sets, reps: D.EX[ex].timed ? '30–40' : it.reps, rest: it.rest };
     });
   }
+  /* What a workout holds right now: your saved version if there is one, otherwise the ready-made list at your chosen length. */
+  function itemsFor(id) {
+    const m = mineW(id);
+    if (m) return m.slots.filter((x) => visibleEx(x.ex)).map((x) => ({ ex: x.ex, orig: x.ex, sets: x.sets, reps: x.reps, rest: x.rest }));
+    const r = ready(id);
+    return r ? plannedItems(r, timeFor(r)) : [];
+  }
+  const slotList = (id) => (mineW(id) ? mineW(id).slots : itemsFor(id));
+  const SMALL = ['side_delts', 'rear_delts', 'biceps', 'triceps', 'forearms', 'calves', 'abs'];
+  /* Sets, reps and rest for an exercise you add to a workout: taken from a ready-made workout that uses it, if any. */
+  function slotDefaults(ex) {
+    const info = exInfo(ex);
+    if (info.timed) return { sets: 3, reps: '30–40', rest: 60 };
+    for (const w of D.WORKOUTS) {
+      const x = w.slots.find((y) => y.ex === ex);
+      if (x) return { sets: 3, reps: x.reps, rest: typeof x.rest === 'number' ? x.rest : Math.max.apply(null, Object.keys(x.rest).map((k) => x.rest[k])) };
+    }
+    const small = info.p.length && info.p.every((g) => SMALL.indexOf(g) >= 0);
+    return small ? { sets: 3, reps: '10–15', rest: 60 } : { sets: 3, reps: '8–12', rest: 90 };
+  }
+  /* The first change to a ready-made workout saves a copy of it, at the length you picked, as your own version. */
+  function ensureMine(id) {
+    const have = mineW(id);
+    if (have) return have;
+    const r = ready(id);
+    if (!r) return null;
+    const now = Date.now();
+    const time = timeFor(r);
+    S.workouts[id] = { id, base: id, name: r.name, slots: plannedItems(r, time).map((it) => ({ ex: it.ex, sets: it.sets, reps: it.reps, rest: it.rest })), m: now, c: now, from: time };
+    delete S.wGone[id];
+    return S.workouts[id];
+  }
+  const myWorkoutIds = () => Object.keys(S.workouts).filter((id) => !ready(id)).sort((a, b) => S.workouts[a].c - S.workouts[b].c);
+  const usedIn = (ex) => Object.keys(S.workouts).filter((id) => S.workouts[id].slots.some((x) => x.ex === ex)).map(wName);
+  function wSummary(items) {
+    return items.length ? `${plural(items.length, 'exercise')}, about ${Math.round(D.estimateMinutes(items))} min` : 'No exercises yet';
+  }
+
   function coverage(items) {
     const direct = {}, helps = {};
     items.forEach((it) => { const e = exInfo(it.ex); e.p.forEach((m) => { direct[m] = 1; }); (e.s || []).forEach((m) => { helps[m] = 1; }); });
@@ -3803,14 +3895,20 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   /* ------------------------------------------------------------------ screen: Workouts */
   function viewWorkouts() {
     const first = !S.entries.length;
-    let b = `<p class="lede">Each workout comes in 30, 45 and 60 minute versions. Full body also has 90.</p>`;
+    let b = `<p class="lede">Ready-made workouts come in 30, 45 and 60 minute versions. Full body also has 90. You can edit any of them, or make your own.</p>`;
+    const mine = myWorkoutIds();
+    b += `<section><h2>My workouts</h2>`;
+    if (mine.length) b += `<div class="list">${mine.map((id) => `<button class="row" data-act="workout" data-id="${h(id)}"><span class="row-main"><span class="row-title">${h(wName(id))}</span><span class="row-sub">${h(wSummary(itemsFor(id)))}</span></span>${IC.go}</button>`).join('')}</div>`;
+    else b += `<p class="muted sub">Workouts you make yourself show up here.</p>`;
+    b += `<button class="btn ghost" data-act="w-new">Create a new workout</button></section>`;
     D.SPLITS.forEach((sp, i) => {
       b += `<section><h2>${h(sp.name)}</h2><p class="muted sub">${h(sp.line)}</p><div class="list">`;
       b += sp.workouts.map((id) => {
-        const w = workout(id);
+        const w = ready(id);
+        const edited = !!mineW(id);
         const names = w.covers.map(groupName).join(', ');
-        const covers = w.covers.length === D.GROUPS.length ? 'Every muscle group' : names.charAt(0) + names.slice(1).toLowerCase();
-        return `<button class="row" data-act="workout" data-id="${id}"><span class="row-main"><span class="row-title">${h(w.name)}${first && i === 0 ? ' <span class="pill">Start here</span>' : ''}</span><span class="row-sub">${h(covers)}</span></span>${IC.go}</button>`;
+        const covers = edited ? 'Your version. ' + wSummary(itemsFor(id)) : w.covers.length === D.GROUPS.length ? 'Every muscle group' : names.charAt(0) + names.slice(1).toLowerCase();
+        return `<button class="row" data-act="workout" data-id="${id}"><span class="row-main"><span class="row-title">${h(wName(id))}${first && i === 0 && !edited ? ' <span class="pill">Start here</span>' : ''}${edited ? ' <span class="pill soft">Edited</span>' : ''}</span><span class="row-sub">${h(covers)}</span></span>${IC.go}</button>`;
       }).join('');
       b += `</div></section>`;
     });
@@ -3818,32 +3916,74 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
     return { title: 'Workouts', body: b };
   }
 
+  const goneView = (title) => ({ title, body: `<section class="empty"><h2>This workout was deleted</h2><button class="btn" data-act="back">Go back</button></section>` });
   function viewWorkout(p) {
-    const w = workout(p.id);
-    const time = timeFor(w);
-    const items = plannedItems(w, time);
-    const est = Math.round(D.estimateMinutes(items));
+    const id = p.id;
+    const r = ready(id);
+    const m = mineW(id);
+    if (!r && !m) return goneView('Workout');
+    const items = itemsFor(id);
     const cov = coverage(items);
     const touched = cov.direct.concat(cov.helps).map((g) => g.id);
-    const left = w.covers.filter((m) => touched.indexOf(m) < 0);
+    const left = r ? r.covers.filter((g) => touched.indexOf(g) < 0) : [];
     const lower = (list) => list.join(', ').toLowerCase();
-    let b = `<div class="seg" role="group" aria-label="Workout length">${w.times.map((t) => `<button class="${t === time ? 'on' : ''}" data-act="time" data-t="${t}" aria-pressed="${t === time}">${t}<small>min</small></button>`).join('')}</div>`;
-    b += `<div class="list">${items.map((it) => {
-      const info = exInfo(it.ex);
-      return `<div class="wrow"><button class="wmain" data-act="exinfo" data-ex="${it.ex}"><span class="row-title">${h(info.n)}</span><span class="row-sub">${plural(it.sets, 'set')} of ${it.reps} ${repsWord(info)}, rest ${restText(it.rest)}${it.ex !== it.orig ? '. In place of ' + h(exName(it.orig)) + '.' : ''}</span></button><button class="mini" data-act="swap" data-ctx="workout" data-orig="${it.orig}">Swap</button></div>`;
-    }).join('')}</div>`;
-    b += `<p class="est">About ${est} minutes, with a short warm-up.</p>`;
-    b += `<section><h2>Trains directly</h2><div class="mchips">${cov.direct.map((g) => `<span class="mchip">${g.name}</span>`).join('')}</div>`;
-    if (cov.helps.length) b += `<p class="muted leftout">Also worked, as helpers: ${lower(cov.helps.map((g) => g.name))}.</p>`;
-    if (left.length) b += `<p class="muted leftout">Left out at this length: ${lower(left.map(groupName))}.</p>`;
-    b += `</section>`;
+    let b = '';
+    if (m && r) b += `<p class="mine-note">Your version of the ready-made ${h(r.name)} workout${m.from ? `, started from its ${m.from}-minute length` : ''}. It stays this way until you edit it again.</p>`;
+    if (!m) {
+      const time = timeFor(r);
+      b += `<div class="seg" role="group" aria-label="Workout length">${r.times.map((t) => `<button class="${t === time ? 'on' : ''}" data-act="time" data-t="${t}" aria-pressed="${t === time}">${t}<small>min</small></button>`).join('')}</div>`;
+    }
+    if (items.length) {
+      b += `<div class="list">${items.map((it) => {
+        const info = exInfo(it.ex);
+        return `<div class="wrow"><button class="wmain" data-act="exinfo" data-ex="${h(it.ex)}"><span class="row-title">${h(info.n)}</span><span class="row-sub">${plural(it.sets, 'set')} of ${it.reps} ${repsWord(info)}, rest ${restText(it.rest)}${it.ex !== it.orig ? '. In place of ' + h(exName(it.orig)) + '.' : ''}</span></button>${m ? '' : `<button class="mini" data-act="swap" data-ctx="workout" data-orig="${it.orig}">Swap</button>`}</div>`;
+      }).join('')}</div>`;
+      b += `<p class="est">About ${Math.round(D.estimateMinutes(items))} minutes, with a short warm-up.</p>`;
+    } else {
+      b += `<section class="empty"><h2>No exercises yet</h2><p class="muted">Tap Edit workout to add some.</p></section>`;
+    }
+    b += `<div class="stack"><button class="btn ghost" data-act="w-edit" data-id="${h(id)}">Edit workout</button></div>`;
+    if (items.length) {
+      b += `<section><h2>Trains directly</h2><div class="mchips">${cov.direct.map((g) => `<span class="mchip">${g.name}</span>`).join('')}</div>`;
+      if (cov.helps.length) b += `<p class="muted leftout">Also worked, as helpers: ${lower(cov.helps.map((g) => g.name))}.</p>`;
+      if (left.length) b += `<p class="muted leftout">${m ? 'Left out of your version' : 'Left out at this length'}: ${lower(left.map(groupName))}.</p>`;
+      b += `</section>`;
+    }
     b += `<section><h2>How to use the numbers</h2><ul class="plain">
       <li>Warm up with 1 or 2 lighter sets of the first exercise. Don't log those.</li>
       <li>Pick a weight that makes the last reps hard, with 1 or 2 left in you.</li>
       <li>When you reach the top of the rep range on every set, add weight next time.</li>
-    </ul><p class="muted">The sets, reps and rest times are my judgment, based on common coaching practice.</p></section>`;
+    </ul>${m ? '' : `<p class="muted">The sets, reps and rest times are my judgment, based on common coaching practice.</p>`}</section>`;
     const again = S.plan ? `<p class="muted center">This replaces today's workout. Sets you already logged stay saved.</p>` : '';
-    return { title: w.name, body: b, foot: again + `<button class="btn big" data-act="start">Start this workout</button>` };
+    return { title: wName(id), body: b, foot: again + `<button class="btn big" data-act="start"${items.length ? '' : ' disabled'}>Start this workout</button>` };
+  }
+
+  /* ------------------------------------------------------------------ screen: editing a workout */
+  function viewWEdit(p) {
+    const id = p.id;
+    const r = ready(id);
+    const m = mineW(id);
+    if (!r && !m) return goneView('Edit workout');
+    const list = slotList(id);
+    let b = `<label class="field"><span>Workout name</span><input type="text" data-in="w-name" data-id="${h(id)}" value="${h(m ? m.name : r.name)}" maxlength="40" autocomplete="off" placeholder="${h(r ? r.name : 'My workout')}"></label>`;
+    if (!m) b += `<p class="mine-note">You're editing the ${timeFor(r)}-minute version. Your first change saves it as your own version, which stays until you change it again or reset it.</p>`;
+    if (list.length) {
+      b += `<div class="list">${list.map((x, i) => {
+        const info = exInfo(x.ex);
+        return `<div class="erow"><button class="emain" data-act="e-more" data-id="${h(id)}" data-i="${i}"><span class="row-title">${h(info.n)}</span><span class="row-sub">${h(x.reps)} ${repsWord(info)}, rest ${restText(x.rest)}</span><span class="elink">Change or remove</span></button>`
+          + `<div class="eset" role="group" aria-label="Sets of ${h(info.n)}"><button class="ekey" data-act="e-sets" data-id="${h(id)}" data-i="${i}" data-d="-1" aria-label="One set fewer"${x.sets <= 1 ? ' disabled' : ''}>−</button>`
+          + `<span class="eval"><b>${x.sets}</b><small>${x.sets === 1 ? 'set' : 'sets'}</small></span>`
+          + `<button class="ekey" data-act="e-sets" data-id="${h(id)}" data-i="${i}" data-d="1" aria-label="One set more"${x.sets >= MAX_SETS ? ' disabled' : ''}>+</button></div></div>`;
+      }).join('')}</div>`;
+      b += `<p class="est">About ${Math.round(D.estimateMinutes(list))} minutes, with a short warm-up.</p>`;
+    } else {
+      b += `<p class="muted">No exercises yet. Add your first one below.</p>`;
+    }
+    b += `<div class="stack"><button class="btn ghost" data-act="w-add" data-id="${h(id)}">Add an exercise</button></div>`;
+    b += `<p class="muted small">Changes save as you make them. They apply the next time you start this workout${S.plan && S.plan.wid === id ? '. The workout you already started today stays as it is' : ''}.</p>`;
+    if (m && r) b += `<div class="stack"><button class="btn ghost danger" data-act="w-reset" data-id="${h(id)}">Reset to the ready-made version</button></div>`;
+    if (m && !r) b += `<div class="stack"><button class="btn ghost danger" data-act="w-delete" data-id="${h(id)}">Delete this workout</button></div>`;
+    return { title: 'Edit ' + wName(id), body: b, foot: `<button class="btn big" data-act="w-done">Done</button>` };
   }
 
   /* ------------------------------------------------------------------ screen: logging one exercise */
@@ -3924,43 +4064,90 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   }
 
   /* ------------------------------------------------------------------ screen: exercise picker */
+  /* The workout an open picker is adding to or changing, if any. Without one, picking logs the exercise today. */
+  function pickCtx() {
+    for (let i = NAV.stack.length - 1; i >= 0; i--) {
+      const pg = NAV.stack[i];
+      if (pg.name === 'picker' || pg.name === 'pgroup') return pg.for || null;
+    }
+    return null;
+  }
   function pickRow(id, tier) {
     const x = exInfo(id);
-    return `<button class="row" data-act="pick-ex" data-ex="${h(id)}">${tier ? disc(tier, true) : ''}<span class="row-main"><span class="row-title">${h(x.n)}</span><span class="row-sub">${eqName(x.eq)}</span></span>${IC.go}</button>`;
+    const ctx = pickCtx();
+    const inW = ctx && slotList(ctx.wid).some((y) => y.ex === id);
+    return `<button class="row" data-act="pick-ex" data-ex="${h(id)}">${tier ? disc(tier, true) : ''}<span class="row-main"><span class="row-title">${h(x.n)}</span><span class="row-sub">${eqName(x.eq)}${inW ? ', already in this workout' : ''}</span></span>${IC.go}</button>`;
   }
   function pickerResults() {
+    const ctx = pickCtx();
     const q = UI.q.trim().toLowerCase();
     if (q) {
       const words = q.split(/\s+/);
-      const all = Object.keys(D.EX).concat(S.custom.map((c) => c.id));
+      const all = Object.keys(D.EX).concat(ownVisible().map((c) => c.id));
       const hits = all.filter((id) => { const n = exName(id).toLowerCase(); return words.every((w) => n.indexOf(w) >= 0); })
         .sort((a, b) => exName(a).localeCompare(exName(b))).slice(0, 40);
       return (hits.length ? `<div class="list">${hits.map((id) => pickRow(id)).join('')}</div>` : `<p class="muted">No exercise matches that.</p>`)
         + `<button class="btn ghost" data-act="custom-new">Add “${h(UI.q.trim())}” as my own</button>`;
     }
     let b = '';
-    const recent = recentExercises(6);
+    if (ctx && ctx.mode === 'replace') {
+      const cur = slotList(ctx.wid)[ctx.i];
+      const sw = cur ? exInfo(cur.ex).sw : [];
+      if (sw.length) b += `<section><h2>Swaps for ${h(exName(cur.ex))}</h2><div class="list">${sw.map((id) => pickRow(id)).join('')}</div></section>`;
+    }
+    const recent = recentExercises(12).filter(visibleEx).slice(0, 6);
     if (recent.length) b += `<section><h2>Recent</h2><div class="list">${recent.map((id) => pickRow(id)).join('')}</div></section>`;
     b += `<section><h2>By muscle</h2><div class="list">${D.GROUPS.map((g) => `<button class="row" data-act="pgroup" data-id="${g.id}"><span class="row-main"><span class="row-title">${g.name}</span></span>${IC.go}</button>`).join('')}</div></section>`;
-    if (S.custom.length) b += `<section><h2>My own</h2><div class="list">${S.custom.map((c) => pickRow(c.id)).join('')}</div></section>`;
+    if (ownVisible().length) b += `<section><h2>My own</h2><div class="list">${ownVisible().map((c) => pickRow(c.id)).join('')}</div></section>`;
     b += `<button class="btn ghost" data-act="custom-new">Add my own exercise</button>`;
     return b;
   }
-  function viewPicker() {
+  function viewPicker(p) {
+    const ctx = p && p.for;
     return {
-      title: 'Choose an exercise',
+      title: !ctx ? 'Choose an exercise' : ctx.mode === 'replace' ? 'Change exercise' : `Add to ${wName(ctx.wid)}`,
       body: `<label class="search"><span class="vh">Search exercises</span><input type="search" data-in="q" value="${h(UI.q)}" placeholder="Search, for example: curl" autocomplete="off" autocapitalize="off" enterkeyhint="search"></label><div id="pick-results">${pickerResults()}</div>`
     };
   }
   function viewPGroup(p) {
     const rows = D.RANK[p.id].list;
-    const own = S.custom.filter((c) => c.group === p.id);
+    const own = ownVisible().filter((c) => c.group === p.id);
     let b = `<p class="lede">Best picks first.</p><div class="list">${rows.map((r) => pickRow(r[0], r[1])).join('')}${own.map((c) => pickRow(c.id)).join('')}</div>`;
     b += `<button class="btn ghost" data-act="custom-new">Add my own exercise</button>`;
     return { title: groupName(p.id), body: b };
   }
+  /* Picking for a workout: add the exercise, or put it in place of the one being changed. */
+  function pickProblem(ctx, ex) {
+    const list = slotList(ctx.wid);
+    const at = list.findIndex((x) => x.ex === ex);
+    if (at >= 0 && !(ctx.mode === 'replace' && at === ctx.i)) return `${exName(ex)} is already in this workout`;
+    return '';
+  }
+  function applyPick(ctx, ex) {
+    const w = ensureMine(ctx.wid);
+    if (!w) return;
+    const d = slotDefaults(ex);
+    if (ctx.mode === 'replace' && w.slots[ctx.i]) {
+      const x = w.slots[ctx.i];
+      if (x.ex === ex) return;
+      if (!!exInfo(ex).timed !== !!exInfo(x.ex).timed) x.reps = d.reps;
+      x.ex = ex;
+      toast(`Changed to ${exName(ex)}`);
+    } else {
+      w.slots.push({ ex, sets: d.sets, reps: d.reps, rest: d.rest });
+      toast(`Added ${exName(ex)}`);
+    }
+    w.m = Date.now();
+    save();
+  }
   function pick(ex) {
-    NAV.stack.forEach((pg) => { if (pg.name === 'picker' || pg.name === 'pgroup' || pg.name === 'custom') pg.used = true; });
+    const ctx = pickCtx();
+    if (ctx) {
+      const why = pickProblem(ctx, ex);
+      if (why) { toast(why); return; }
+    }
+    NAV.stack.forEach((pg) => { if (pg.name === 'picker' || pg.name === 'pgroup' || pg.name === 'custom' || (ctx && pg.name === 'eslot')) pg.used = true; });
+    if (ctx) { applyPick(ctx, ex); back(); return; }
     if (S.plan && !S.plan.items.some((it) => it.ex === ex)) {
       S.plan.items.push({ ex, orig: ex, sets: 3, reps: exInfo(ex).timed ? '30–40' : '8–12', rest: 90 });
       save();
@@ -3984,6 +4171,12 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
         return `<button class="row" data-act="group" data-id="${id}"><span class="row-main"><span class="row-title">${groupName(id)}</span><span class="row-sub">Best: ${h(best.join(', '))}</span></span>${IC.go}</button>`;
       }).join('')}</div></section>`;
     });
+    const own = ownVisible();
+    b += `<section><h2>My own exercises</h2>`;
+    b += own.length
+      ? `<div class="list">${own.map((c) => `<button class="row" data-act="exinfo" data-ex="${h(c.id)}"><span class="row-main"><span class="row-title">${h(c.name)}</span><span class="row-sub">${h(groupName(c.group) || 'Other muscle')}. Tap to rename or delete.</span></span>${IC.go}</button>`).join('')}</div>`
+      : `<p class="muted sub">Exercises you add yourself show up here, where you can rename or delete them.</p>`;
+    b += `<button class="btn ghost" data-act="custom-new" data-from="guide">Add my own exercise</button></section>`;
     b += `<button class="btn ghost" data-act="legend">How the ranks and tags work</button>`;
     return { title: 'Exercises', body: b };
   }
@@ -3999,7 +4192,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   }
   function exButtons(ex) {
     const info = exInfo(ex);
-    return `<div class="btnrow"><button class="btn sm" data-act="open-log" data-ex="${h(ex)}">Log this</button>${sessions(ex).length ? `<button class="btn sm ghost" data-act="exhist" data-ex="${h(ex)}">History</button>` : ''}${info.custom || info.missing ? '' : `<a class="btn sm ghost" href="${demoLink(info.n)}" target="_blank" rel="noopener">Watch a demo</a>`}</div>`;
+    return `<div class="btnrow">${info.hidden ? '' : `<button class="btn sm" data-act="open-log" data-ex="${h(ex)}">Log this</button>`}${sessions(ex).length ? `<button class="btn sm ghost" data-act="exhist" data-ex="${h(ex)}">History</button>` : ''}${info.custom || info.missing ? '' : `<a class="btn sm ghost" href="${demoLink(info.n)}" target="_blank" rel="noopener">Watch a demo</a>`}</div>`;
   }
   function rankDetail(row) {
     return `<p class="why">${h(row[3])}</p>${row[5] ? `<p class="focus"><b>To aim it here:</b> ${h(row[5])}</p>` : ''}<p class="evline">${evTag(row[2])}<span>${D.EVIDENCE[row[2]].line}</span></p>${sourceLinks(row[4])}`;
@@ -4036,8 +4229,20 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
     if (ranks.length) {
       b += `<section><h2>Where it ranks</h2><div class="list">${ranks.map((x) => `<div class="rank">${disc(x.row[1])}<div><span class="row-title">${x.g.name}</span>${rankDetail(x.row)}</div></div>`).join('')}</div></section>`;
     }
+    if (info.custom) b += ownSection(ex);
     b += `<section class="swapsec">${swapList(ex)}</section>`;
     return { title: info.n, body: b };
+  }
+  /* Rename and delete for an exercise you added yourself. */
+  function ownSection(ex) {
+    const c = S.custom.find((x) => x.id === ex);
+    if (!c) return '';
+    if (c.hidden) {
+      return `<div class="notice own"><p><b>You deleted this exercise.</b> Its sets stay in History.</p><div class="btnrow"><button class="btn sm" data-act="c-restore" data-ex="${h(ex)}">Bring it back</button><button class="btn sm ghost danger" data-act="c-delete" data-ex="${h(ex)}">Delete its sets</button></div></div>`;
+    }
+    const ws = usedIn(ex);
+    return `<section class="own"><h2>My own exercise</h2><p class="muted">Main muscle: ${h(groupName(c.group) || 'other, or not sure')}.${ws.length ? ' In ' + h(ws.join(', ')) + '.' : ''}</p>
+      <div class="stack"><button class="btn ghost" data-act="rename" data-ex="${h(ex)}">Rename or change muscle</button><button class="btn ghost danger" data-act="c-delete" data-ex="${h(ex)}">Delete this exercise</button></div></section>`;
   }
 
   /* ------------------------------------------------------------------ screen: History */
@@ -4136,7 +4341,10 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
         b += `<section><div class="sec-head"><h2>${fmtDay(s.d)}</h2><span class="muted">${ago(s.d)}</span></div><div class="list">${s.sets.map((e, i) => `<button class="row set" data-act="edit" data-id="${h(e.id)}"><span class="count">${i + 1}</span><span class="row-main"><span class="row-title">${h(setLong(e))}</span></span><span class="hint">Edit</span></button>`).join('')}</div></section>`;
       });
     }
-    b += `<div class="stack"><button class="btn" data-act="open-log" data-ex="${h(ex)}">Log this exercise</button>${info.custom ? `<button class="btn ghost" data-act="rename" data-ex="${h(ex)}">Rename this exercise</button>` : ''}</div>`;
+    if (info.hidden) b = `<p class="note">You deleted this exercise. Its sets stay here in History.</p>` + b;
+    b += `<div class="stack">${info.hidden
+      ? `<button class="btn ghost" data-act="c-restore" data-ex="${h(ex)}">Bring this exercise back</button><button class="btn ghost danger" data-act="c-delete" data-ex="${h(ex)}">Delete its sets</button>`
+      : `<button class="btn" data-act="open-log" data-ex="${h(ex)}">Log this exercise</button>${info.custom ? `<button class="btn ghost" data-act="rename" data-ex="${h(ex)}">Rename this exercise</button><button class="btn ghost danger" data-act="c-delete" data-ex="${h(ex)}">Delete this exercise</button>` : ''}`}</div>`;
     return { title: info.n, body: b };
   }
 
@@ -4241,9 +4449,60 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
       <div class="stack"><button class="btn" data-act="custom-save">Add exercise</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
   }
   function sheetRename(sh) {
-    return `<h2>Rename exercise</h2>
-      <label class="field"><span>Name</span><input type="text" data-in="rename" value="${h(UI.rename)}" maxlength="60" autocomplete="off"></label>
-      <div class="stack"><button class="btn" data-act="rename-save" data-ex="${h(sh.ex)}">Save name</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
+    const g = UI.rename.group;
+    return `<h2>Edit my exercise</h2>
+      <label class="field"><span>Name</span><input type="text" data-in="rename" value="${h(UI.rename.name)}" maxlength="60" autocomplete="off"></label>
+      <label class="field"><span>Main muscle</span><select data-in="rename-group"><option value="">Other, or not sure</option>${D.GROUPS.map((x) => `<option value="${x.id}"${g === x.id ? ' selected' : ''}>${x.name}</option>`).join('')}</select></label>
+      <div class="stack"><button class="btn" data-act="rename-save" data-ex="${h(sh.ex)}">Save</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
+  }
+  function sheetCDel(sh) {
+    const c = S.custom.find((x) => x.id === sh.ex);
+    if (!c) return `<h2>Exercise not found</h2><button class="btn ghost" data-act="back">Close</button>`;
+    const n = (index().by[c.id] || []).length;
+    const ws = usedIn(c.id);
+    const where = ws.length ? `<p>It also comes out of ${ws.length === 1 ? 'this workout' : 'these workouts'}: ${h(ws.join(', '))}.</p>` : '';
+    if (c.hidden) {
+      return `<h2>Delete its sets?</h2><p>${h(c.name)} is already gone from your lists. This also removes its ${plural(n, 'logged set')} from History.</p>
+        <div class="stack"><button class="btn danger-fill" data-act="c-delete-go" data-mode="all">Delete ${plural(n, 'set')}</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
+    }
+    if (!n) {
+      return `<h2>Delete ${h(c.name)}?</h2>${where}<p class="muted">You haven't logged any sets of it.</p>
+        <div class="stack"><button class="btn danger-fill" data-act="c-delete-go" data-mode="all">Delete exercise</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
+    }
+    return `<h2>Delete ${h(c.name)}?</h2><p>You have logged ${plural(n, 'set')} of it.</p>${where}
+      <div class="stack"><button class="btn" data-act="c-delete-go" data-mode="keep">Delete it, keep its sets in History</button><button class="btn ghost danger" data-act="c-delete-go" data-mode="all">Delete it and its ${n === 1 ? 'one set' : n + ' sets'}</button><button class="btn ghost" data-act="back">Cancel</button></div>
+      <p class="muted small">Keeping the sets: the exercise leaves your exercise lists and workouts, and History still shows its sets under its name.</p>`;
+  }
+  function sheetESlot(sh) {
+    const list = slotList(sh.id);
+    const x = list[sh.i];
+    if (!x) return `<h2>Exercise not found</h2><button class="btn ghost" data-act="back">Close</button>`;
+    const info = exInfo(x.ex);
+    const repsOpts = (info.timed ? TIMED_CHOICES : REPS_CHOICES).slice();
+    if (repsOpts.indexOf(x.reps) < 0) repsOpts.unshift(x.reps);
+    const restOpts = REST_CHOICES.slice();
+    if (restOpts.indexOf(x.rest) < 0) restOpts.unshift(x.rest);
+    return `<h2>${h(info.n)}</h2><p class="muted">Exercise ${sh.i + 1} of ${list.length} in ${h(wName(sh.id))}</p>
+      <label class="field"><span>${info.timed ? 'Seconds per set' : 'Reps per set'}</span><select data-in="e-reps">${repsOpts.map((v) => `<option value="${h(v)}"${v === x.reps ? ' selected' : ''}>${h(v)}</option>`).join('')}</select></label>
+      <label class="field"><span>Rest between sets</span><select data-in="e-rest">${restOpts.map((v) => `<option value="${v}"${v === x.rest ? ' selected' : ''}>${restText(v)}</option>`).join('')}</select></label>
+      <div class="btnrow tight"><button class="btn sm ghost" data-act="e-move" data-d="-1"${sh.i === 0 ? ' disabled' : ''}>Move up</button><button class="btn sm ghost" data-act="e-move" data-d="1"${sh.i >= list.length - 1 ? ' disabled' : ''}>Move down</button></div>
+      <div class="stack"><button class="btn ghost" data-act="e-change">Change to another exercise</button><button class="btn ghost danger" data-act="e-remove">Remove from this workout</button><button class="btn" data-act="back">Done</button></div>`;
+  }
+  function sheetWNew() {
+    return `<h2>New workout</h2>
+      <label class="field"><span>Name</span><input type="text" data-in="w-new" value="${h(UI.wnew)}" maxlength="40" autocomplete="off" placeholder="For example: Pull B"></label>
+      <div class="stack"><button class="btn" data-act="w-create">Create and add exercises</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
+  }
+  function sheetWReset(sh) {
+    const r = ready(sh.id);
+    const t = r ? r.times : [];
+    const lengths = t.length > 1 ? t.slice(0, -1).join(', ') + ' and ' + t[t.length - 1] : String(t[0] || '');
+    return `<h2>Reset ${h(wName(sh.id))}?</h2><p>Your version is replaced by the ready-made ${h(r ? r.name : '')} workout, with its ${lengths} minute lengths. Logged sets are not touched.</p>
+      <div class="stack"><button class="btn danger-fill" data-act="w-reset-go">Reset</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
+  }
+  function sheetWDel(sh) {
+    return `<h2>Delete ${h(wName(sh.id))}?</h2><p>The workout leaves your list. Logged sets are not touched.</p>
+      <div class="stack"><button class="btn danger-fill" data-act="w-delete-go">Delete workout</button><button class="btn ghost" data-act="back">Cancel</button></div>`;
   }
   function sheetLegend() {
     return `<h2>Ranks</h2><p class="muted">How well an exercise builds that muscle, for size and strength.</p>
@@ -4256,7 +4515,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   function sheetRestored() {
     const r = UI.restored || { added: 0, updated: 0, same: 0 };
     return `<h2>Restore finished</h2>
-      <div class="list facts"><div class="fact"><span>Sets added</span><b>${r.added}</b></div><div class="fact"><span>Already here</span><b>${r.same}</b></div>${r.updated ? `<div class="fact"><span>Updated to a newer edit</span><b>${r.updated}</b></div>` : ''}</div>
+      <div class="list facts"><div class="fact"><span>Sets added</span><b>${r.added}</b></div><div class="fact"><span>Already here</span><b>${r.same}</b></div>${r.updated ? `<div class="fact"><span>Updated to a newer edit</span><b>${r.updated}</b></div>` : ''}${r.workouts ? `<div class="fact"><span>Workouts brought in</span><b>${r.workouts}</b></div>` : ''}</div>
       <p class="muted">Nothing was removed.</p><button class="btn" data-act="back">Done</button>`;
   }
   function sheetBackupText() {
@@ -4281,8 +4540,8 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   }
 
   const TABS = { log: viewHome, workouts: viewWorkouts, guide: viewGuide, history: viewHistory, backup: viewBackup };
-  const VIEWS = { workout: viewWorkout, log: viewLog, picker: viewPicker, pgroup: viewPGroup, group: viewGroup, exinfo: viewExInfo, exhist: viewExHist, install: viewInstall, sources: viewSources };
-  const SHEETS = { swap: sheetSwap, edit: sheetEdit, custom: sheetCustom, rename: sheetRename, legend: sheetLegend, restored: sheetRestored, btext: sheetBackupText, paste: sheetPaste, hatch: sheetHatch, hatch2: sheetHatch2 };
+  const VIEWS = { workout: viewWorkout, wedit: viewWEdit, log: viewLog, picker: viewPicker, pgroup: viewPGroup, group: viewGroup, exinfo: viewExInfo, exhist: viewExHist, install: viewInstall, sources: viewSources };
+  const SHEETS = { swap: sheetSwap, edit: sheetEdit, custom: sheetCustom, rename: sheetRename, legend: sheetLegend, restored: sheetRestored, btext: sheetBackupText, paste: sheetPaste, hatch: sheetHatch, hatch2: sheetHatch2, cdel: sheetCDel, eslot: sheetESlot, wnew: sheetWNew, wreset: sheetWReset, wdel: sheetWDel };
 
   /* ------------------------------------------------------------------ render */
   function render(how) {
@@ -4317,7 +4576,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
 
   /* ------------------------------------------------------------------ backup and restore */
   function backupObject() {
-    return { app: 'gym-log', formatVersion: 1, exportedAt: new Date().toISOString(), sets: S.entries.length, entries: S.entries, custom: S.custom, swapPrefs: S.swapPrefs, prefs: { time: S.prefs.time } };
+    return { app: 'gym-log', formatVersion: 1, exportedAt: new Date().toISOString(), sets: S.entries.length, entries: S.entries, custom: S.custom, workouts: S.workouts, swapPrefs: S.swapPrefs, prefs: { time: S.prefs.time } };
   }
   function backedUp(msg) {
     S.meta.lastBackupAt = Date.now();
@@ -4337,7 +4596,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
   }
   function exportBackup() {
     if (MODE !== 'app') { toast('Backups work in the real app, not in this preview'); return; }
-    if (!S.entries.length && !S.custom.length) { toast('Nothing to back up yet'); return; }
+    if (!S.entries.length && !S.custom.length && !Object.keys(S.workouts).length) { toast('Nothing to back up yet'); return; }
     const text = JSON.stringify(backupObject());
     const name = 'gym-log-backup-' + stamp(new Date()) + '.json';
     const phone = ENV.ios || ENV.android;
@@ -4377,11 +4636,24 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
       else if (e.m > mine.m) { Object.assign(mine, e); updated++; }
       else same++;
     });
-    if (Array.isArray(o.custom)) o.custom.forEach((c) => { if (c && c.id && c.name && !S.custom.some((x) => x.id === String(c.id))) S.custom.push(cleanCustom(c)); });
+    if (Array.isArray(o.custom)) o.custom.forEach((raw) => {
+      if (!raw || !raw.id || !raw.name) return;
+      const c = cleanCustom(raw);
+      const mine = S.custom.find((x) => x.id === c.id);
+      if (!mine) S.custom.push(c);
+      else if ((c.m || 0) > (mine.m || 0)) { mine.name = c.name; mine.group = c.group; mine.m = c.m; if (c.hidden) mine.hidden = 1; else delete mine.hidden; }
+    });
+    let workouts = 0;
+    if (o.workouts && typeof o.workouts === 'object') Object.keys(o.workouts).forEach((id) => {
+      const w = cleanWorkout(o.workouts[id], id);
+      if (!w || w.m <= (S.wGone[id] || 0)) return;
+      const mine = mineW(id);
+      if (!mine || w.m > mine.m) { S.workouts[id] = w; delete S.wGone[id]; workouts++; }
+    });
     if (o.swapPrefs && typeof o.swapPrefs === 'object') {
       Object.keys(o.swapPrefs).forEach((k) => { if (!S.swapPrefs[k] && D.EX[k] && D.EX[k].sw.indexOf(o.swapPrefs[k]) >= 0) S.swapPrefs[k] = o.swapPrefs[k]; });
     }
-    return { added, updated, same };
+    return { added, updated, same, workouts };
   }
   function importText(text) {
     if (MODE !== 'app') { toast('Restore works in the real app, not in this preview'); return false; }
@@ -4470,9 +4742,12 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
     start() {
       const p = topPage();
       if (!p || p.name !== 'workout') return;
-      const w = workout(p.id);
-      const time = timeFor(w);
-      S.plan = { d: today(), wid: w.id, time, title: `${w.name}, ${time} min`, items: plannedItems(w, time) };
+      const r = ready(p.id), m = mineW(p.id);
+      if (!r && !m) return;
+      const items = itemsFor(p.id);
+      if (!items.length) { toast('Add an exercise to this workout first'); return; }
+      const time = m ? 0 : timeFor(r);
+      S.plan = { d: today(), wid: p.id, time, title: m ? wName(p.id) : `${r.name}, ${time} min`, items };
       S.rest = null;
       save();
       NAV.tab = 'log';
@@ -4484,10 +4759,16 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
       const sh = topSheet();
       if (!sh) return;
       const choice = el.dataset.ex;
-      if (choice === sh.orig) delete S.swapPrefs[sh.orig]; else S.swapPrefs[sh.orig] = choice;
+      /* A swap made during a workout of your own changes that workout; otherwise it is remembered for the ready-made ones. */
+      const own = sh.ctx === 'plan' && S.plan ? mineW(S.plan.wid) : null;
+      if (!own) { if (choice === sh.orig) delete S.swapPrefs[sh.orig]; else S.swapPrefs[sh.orig] = choice; }
       if (sh.ctx === 'plan' && S.plan && S.plan.items[sh.idx]) {
         const it = S.plan.items[sh.idx];
         const was = it.ex;
+        if (own) {
+          const slot = own.slots.find((x) => x.ex === was);
+          if (slot && !own.slots.some((x) => x !== slot && x.ex === choice)) { slot.ex = choice; own.m = Date.now(); }
+        }
         it.ex = choice;
         it.orig = sh.orig;
         it.reps = exInfo(choice).timed ? '30–40' : (exInfo(was).timed ? '10–15' : it.reps);
@@ -4566,25 +4847,194 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
       toast('Set deleted', { label: 'Undo', fn() { if (!S.entries.some((x) => x.id === gone.id)) { S.entries.push(gone); save(); render(); } } });
     },
 
-    pgroup(el) { push({ name: 'pgroup', id: el.dataset.id }); },
+    pgroup(el) { const p = topPage(); push({ name: 'pgroup', id: el.dataset.id, for: (p && p.for) || null }); },
     'pick-ex'(el) { pick(el.dataset.ex); },
-    'custom-new'() { UI.custom = { name: UI.q.trim(), group: (topPage() && topPage().name === 'pgroup') ? topPage().id : '' }; openSheet({ name: 'custom' }); },
+    'custom-new'(el) {
+      const guide = !!(el && el.dataset && el.dataset.from === 'guide');
+      UI.custom = { name: guide ? '' : UI.q.trim(), group: (topPage() && topPage().name === 'pgroup') ? topPage().id : '', from: guide ? 'guide' : '' };
+      openSheet({ name: 'custom' });
+    },
     'custom-save'() {
-      const name = (UI.custom.name || '').trim().replace(/\s+/g, ' ');
+      const name = (UI.custom.name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
       if (!name) { toast('Type a name first'); return; }
       const lower = name.toLowerCase();
       let id = Object.keys(D.EX).find((k) => D.EX[k].n.toLowerCase() === lower);
-      if (!id) { const c = S.custom.find((x) => x.name.toLowerCase() === lower); if (c) id = c.id; }
-      if (!id) { id = 'c_' + uid(); S.custom.push(cleanCustom({ id, name, group: UI.custom.group })); save(); }
+      if (!id) {
+        const c = S.custom.find((x) => !x.hidden && x.name.toLowerCase() === lower) || S.custom.find((x) => x.name.toLowerCase() === lower);
+        if (c) { id = c.id; if (c.hidden) { delete c.hidden; c.m = Date.now(); save(); } }
+      }
+      if (!id) { id = 'c_' + uid(); S.custom.push(cleanCustom({ id, name, group: UI.custom.group, m: Date.now() })); save(); }
+      if (UI.custom.from === 'guide') {
+        const sh = topSheet();
+        if (sh) sh.used = true;
+        push({ name: 'exinfo', ex: id });
+        return;
+      }
       pick(id);
     },
-    rename(el) { UI.rename = exName(el.dataset.ex); openSheet({ name: 'rename', ex: el.dataset.ex }); },
-    'rename-save'(el) {
+    rename(el) {
       const c = S.custom.find((x) => x.id === el.dataset.ex);
-      const name = (UI.rename || '').trim().replace(/\s+/g, ' ');
+      UI.rename = { name: exName(el.dataset.ex), group: c ? c.group : '' };
+      openSheet({ name: 'rename', ex: el.dataset.ex });
+    },
+    'rename-save'(el) {
+      const id = el.dataset.ex;
+      const c = S.custom.find((x) => x.id === id);
+      const name = (UI.rename.name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
       if (!name) { toast('Type a name first'); return; }
-      if (c) { c.name = name.slice(0, 60); save(); }
+      const lower = name.toLowerCase();
+      const clash = Object.keys(D.EX).some((k) => D.EX[k].n.toLowerCase() === lower) || S.custom.some((x) => x.id !== id && !x.hidden && x.name.toLowerCase() === lower);
+      if (clash) { toast('Another exercise already has that name'); return; }
+      if (c) {
+        c.name = name;
+        c.group = D.GROUPS.some((g) => g.id === UI.rename.group) ? UI.rename.group : '';
+        c.m = Date.now();
+        save();
+      }
       back();
+      if (c) toast('Exercise updated');
+    },
+    'c-delete'(el) { openSheet({ name: 'cdel', ex: el.dataset.ex }); },
+    'c-delete-go'(el) {
+      const sh = topSheet();
+      if (!sh) return;
+      const id = sh.ex;
+      const c = S.custom.find((x) => x.id === id);
+      if (!c) { back(); return; }
+      const all = el.dataset.mode === 'all';
+      const snap = JSON.stringify({ custom: S.custom, workouts: S.workouts, plan: S.plan });
+      const removed = all ? S.entries.filter((e) => e.ex === id) : [];
+      const now = Date.now();
+      Object.keys(S.workouts).forEach((wid) => {
+        const w = S.workouts[wid];
+        const n = w.slots.length;
+        w.slots = w.slots.filter((x) => x.ex !== id);
+        if (w.slots.length !== n) w.m = now;
+      });
+      if (S.plan) S.plan.items = S.plan.items.filter((it) => it.ex !== id);
+      if (S.rest && S.rest.ex === id) S.rest = null;
+      if (all) { S.custom = S.custom.filter((x) => x.id !== id); S.entries = S.entries.filter((e) => e.ex !== id); }
+      else { c.hidden = 1; c.m = now; }
+      save();
+      NAV.stack.forEach((pg) => { if (pg.ex === id && (pg.name === 'exinfo' || pg.name === 'exhist' || pg.name === 'log')) pg.used = true; });
+      sh.used = true;
+      back();
+      const name = c.name;
+      toast(all ? (removed.length ? `Deleted ${name} and its sets` : `Deleted ${name}`) : `Deleted ${name}. Its sets stay in History.`, { label: 'Undo', fn() {
+        const o = JSON.parse(snap);
+        S.custom = o.custom.map(cleanCustom);
+        S.workouts = {};
+        Object.keys(o.workouts).forEach((k) => { const w = cleanWorkout(o.workouts[k], k); if (w) S.workouts[k] = w; });
+        S.plan = o.plan;
+        const have = {};
+        S.entries.forEach((e) => { have[e.id] = 1; });
+        removed.forEach((e) => { if (!have[e.id]) S.entries.push(e); });
+        save();
+        render();
+      } });
+    },
+    'c-restore'(el) {
+      const c = S.custom.find((x) => x.id === el.dataset.ex);
+      if (!c) return;
+      delete c.hidden;
+      c.m = Date.now();
+      save();
+      render();
+      toast(`${c.name} is back in your exercise lists`);
+    },
+
+    'w-new'() { UI.wnew = ''; openSheet({ name: 'wnew' }); },
+    'w-create'() {
+      const name = (UI.wnew || '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'My workout';
+      const id = 'w_' + uid();
+      const now = Date.now();
+      S.workouts[id] = { id, base: null, name, slots: [], m: now, c: now };
+      delete S.wGone[id];
+      save();
+      const sh = topSheet();
+      if (sh) sh.used = true;
+      push({ name: 'workout', id });
+      push({ name: 'wedit', id });
+    },
+    'w-edit'(el) { push({ name: 'wedit', id: el.dataset.id }); },
+    'w-done'() { back(); },
+    'w-add'(el) { UI.q = ''; push({ name: 'picker', for: { wid: el.dataset.id, mode: 'add' } }); },
+    'e-sets'(el) {
+      const w = ensureMine(el.dataset.id);
+      const x = w && w.slots[+el.dataset.i];
+      if (!x) return;
+      x.sets = Math.max(1, Math.min(MAX_SETS, x.sets + (+el.dataset.d)));
+      w.m = Date.now();
+      save();
+      render();
+    },
+    'e-more'(el) { openSheet({ name: 'eslot', id: el.dataset.id, i: +el.dataset.i }); },
+    'e-move'(el) {
+      const sh = topSheet();
+      if (!sh) return;
+      const w = ensureMine(sh.id);
+      const i = sh.i, j = i + (+el.dataset.d);
+      if (!w || !w.slots[i] || j < 0 || j >= w.slots.length) return;
+      const t = w.slots[i];
+      w.slots[i] = w.slots[j];
+      w.slots[j] = t;
+      sh.i = j;
+      w.m = Date.now();
+      save();
+      render();
+    },
+    'e-change'() {
+      const sh = topSheet();
+      if (!sh) return;
+      UI.q = '';
+      push({ name: 'picker', for: { wid: sh.id, mode: 'replace', i: sh.i } });
+    },
+    'e-remove'() {
+      const sh = topSheet();
+      if (!sh) return;
+      const w = ensureMine(sh.id);
+      if (!w || !w.slots[sh.i]) { back(); return; }
+      const i = sh.i;
+      const gone = w.slots.splice(i, 1)[0];
+      w.m = Date.now();
+      save();
+      back();
+      toast(`Removed ${exName(gone.ex)}`, { label: 'Undo', fn() {
+        const ww = mineW(w.id);
+        if (ww && !ww.slots.some((x) => x.ex === gone.ex)) { ww.slots.splice(Math.min(i, ww.slots.length), 0, gone); ww.m = Date.now(); save(); render(); }
+      } });
+    },
+    'w-reset'(el) { openSheet({ name: 'wreset', id: el.dataset.id }); },
+    'w-reset-go'() {
+      const sh = topSheet();
+      if (!sh) return;
+      const id = sh.id;
+      const keep = mineW(id);
+      if (!keep) { back(); return; }
+      delete S.workouts[id];
+      S.wGone[id] = Date.now();
+      save();
+      back();
+      toast('Back to the ready-made version', { label: 'Undo', fn() {
+        if (!mineW(id)) { keep.m = Date.now(); S.workouts[id] = keep; delete S.wGone[id]; save(); render(); }
+      } });
+    },
+    'w-delete'(el) { openSheet({ name: 'wdel', id: el.dataset.id }); },
+    'w-delete-go'() {
+      const sh = topSheet();
+      if (!sh) return;
+      const id = sh.id;
+      const keep = mineW(id);
+      if (!keep) { back(); return; }
+      delete S.workouts[id];
+      S.wGone[id] = Date.now();
+      save();
+      NAV.stack.forEach((pg) => { if ((pg.name === 'workout' || pg.name === 'wedit') && pg.id === id) pg.used = true; });
+      sh.used = true;
+      back();
+      toast(`Deleted ${keep.name.trim() || 'the workout'}`, { label: 'Undo', fn() {
+        if (!mineW(id)) { keep.m = Date.now(); S.workouts[id] = keep; delete S.wGone[id]; save(); render(); }
+      } });
     },
 
     group(el) { UI.open = null; push({ name: 'group', id: el.dataset.id }); },
@@ -4632,7 +5082,16 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = DATA; }
     else if (k === 'ed-d' && UI.edit) UI.edit.d = el.value;
     else if (k === 'c-name' && UI.custom) UI.custom.name = el.value;
     else if (k === 'c-group' && UI.custom) UI.custom.group = el.value;
-    else if (k === 'rename') UI.rename = el.value;
+    else if (k === 'rename') UI.rename.name = el.value;
+    else if (k === 'rename-group') UI.rename.group = el.value;
+    else if (k === 'w-new') UI.wnew = el.value;
+    else if (k === 'w-name') { const w = ensureMine(el.dataset.id); if (w) { w.name = el.value.slice(0, 40); w.m = Date.now(); save(); } }
+    else if (k === 'e-reps' || k === 'e-rest') {
+      const sh = topSheet();
+      const w = sh && sh.name === 'eslot' ? ensureMine(sh.id) : null;
+      const x = w && w.slots[sh.i];
+      if (x) { if (k === 'e-reps') x.reps = el.value; else x.rest = +el.value || 90; w.m = Date.now(); save(); }
+    }
     else if (k === 'q') { UI.q = el.value; const box = document.getElementById('pick-results'); if (box) box.innerHTML = pickerResults(); }
   }
   document.addEventListener('input', onInput);
